@@ -13,6 +13,8 @@ import {
   IMAGE_MODEL_PRICING,
   VIDEO_MODEL_PRICING,
 } from "./openrouter.js";
+import { readFileSync, statSync } from "node:fs";
+import { join } from "node:path";
 import { listRecentGenerations, queryStats, recordUsage } from "./stats.js";
 import { MEDIA_DIR, isSafeMediaFilename, saveMediaFromBase64 } from "./media.js";
 
@@ -242,17 +244,53 @@ function buildMcpServer(): McpServer {
         (process.env.RAILWAY_PUBLIC_DOMAIN
           ? `https://${process.env.RAILWAY_PUBLIC_DOMAIN}`
           : "");
-      const rows = listRecentGenerations(limit ?? 30).map((r) => ({
-        id: r.id,
-        timestamp: r.timestamp,
-        tool: r.tool,
-        model: r.model,
-        prompt: r.prompt,
-        cost_usd: r.cost_usd,
-        duration_ms: r.duration_ms,
-        media_url: r.media_path ? `${baseUrl}/media/${r.media_path}` : null,
-        media_mime: r.media_mime,
-      }));
+
+      // Cowork artifacts can't fetch external URLs (their sandbox blocks all
+      // network except whitelisted CDNs). So we inline media as base64 so the
+      // artifact can render via data: URLs. Per-file size cap: 8 MB for images
+      // (Imagen / GPT-Image-1 returns <2 MB normally), 25 MB for videos.
+      // Anything bigger we skip the inline payload but keep the URL for the
+      // direct-browser case.
+      const MAX_INLINE_IMAGE_BYTES = 8 * 1024 * 1024;
+      const MAX_INLINE_VIDEO_BYTES = 25 * 1024 * 1024;
+
+      const rows = listRecentGenerations(limit ?? 20).map((r) => {
+        let media_b64: string | null = null;
+        let file_size: number | null = null;
+        let file_missing = false;
+
+        if (r.media_path) {
+          try {
+            const full = join(MEDIA_DIR, r.media_path);
+            const st = statSync(full);
+            file_size = st.size;
+            const cap =
+              r.tool === "generate_video"
+                ? MAX_INLINE_VIDEO_BYTES
+                : MAX_INLINE_IMAGE_BYTES;
+            if (st.size <= cap) {
+              media_b64 = readFileSync(full).toString("base64");
+            }
+          } catch {
+            file_missing = true;
+          }
+        }
+
+        return {
+          id: r.id,
+          timestamp: r.timestamp,
+          tool: r.tool,
+          model: r.model,
+          prompt: r.prompt,
+          cost_usd: r.cost_usd,
+          duration_ms: r.duration_ms,
+          media_url: r.media_path ? `${baseUrl}/media/${r.media_path}` : null,
+          media_mime: r.media_mime,
+          media_b64,
+          media_size_bytes: file_size,
+          file_missing,
+        };
+      });
 
       const totals = queryStats({ group_by: "none" }).totals;
 
