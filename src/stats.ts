@@ -33,6 +33,7 @@ db.exec(`
     timestamp TEXT NOT NULL,
     tool TEXT NOT NULL,
     model TEXT NOT NULL,
+    prompt TEXT,
     prompt_tokens INTEGER NOT NULL DEFAULT 0,
     completion_tokens INTEGER NOT NULL DEFAULT 0,
     image_tokens INTEGER NOT NULL DEFAULT 0,
@@ -40,54 +41,108 @@ db.exec(`
     cost_usd REAL NOT NULL DEFAULT 0,
     duration_ms INTEGER,
     status TEXT NOT NULL,
+    media_path TEXT,
+    media_mime TEXT,
     metadata TEXT
   );
   CREATE INDEX IF NOT EXISTS idx_usage_ts ON usage(timestamp);
   CREATE INDEX IF NOT EXISTS idx_usage_model ON usage(model);
 `);
 
+// Defensive migrations for databases created by older versions
+for (const col of [
+  "prompt TEXT",
+  "media_path TEXT",
+  "media_mime TEXT",
+]) {
+  const name = col.split(" ")[0];
+  try {
+    db.exec(`ALTER TABLE usage ADD COLUMN ${col}`);
+    console.log(`[stats] added column ${name}`);
+  } catch {
+    // column already exists — fine
+  }
+}
+
 const insertStmt = db.prepare(`
   INSERT INTO usage (
-    timestamp, tool, model,
+    timestamp, tool, model, prompt,
     prompt_tokens, completion_tokens, image_tokens, total_tokens,
-    cost_usd, duration_ms, status, metadata
+    cost_usd, duration_ms, status,
+    media_path, media_mime, metadata
   )
   VALUES (
-    @timestamp, @tool, @model,
+    @timestamp, @tool, @model, @prompt,
     @prompt_tokens, @completion_tokens, @image_tokens, @total_tokens,
-    @cost_usd, @duration_ms, @status, @metadata
+    @cost_usd, @duration_ms, @status,
+    @media_path, @media_mime, @metadata
   )
 `);
 
 export interface UsageRecord {
   tool: string;
   model: string;
+  prompt?: string;
   prompt_tokens?: number;
   completion_tokens?: number;
   image_tokens?: number;
   cost_usd: number;
   duration_ms?: number;
   status: "ok" | "error";
+  media_path?: string;
+  media_mime?: string;
   metadata?: Record<string, unknown>;
 }
 
-export function recordUsage(rec: UsageRecord): void {
-  const prompt = rec.prompt_tokens ?? 0;
-  const completion = rec.completion_tokens ?? 0;
-  const image = rec.image_tokens ?? 0;
-  insertStmt.run({
+export function recordUsage(rec: UsageRecord): number {
+  const prompt_tokens = rec.prompt_tokens ?? 0;
+  const completion_tokens = rec.completion_tokens ?? 0;
+  const image_tokens = rec.image_tokens ?? 0;
+  const result = insertStmt.run({
     timestamp: new Date().toISOString(),
     tool: rec.tool,
     model: rec.model,
-    prompt_tokens: prompt,
-    completion_tokens: completion,
-    image_tokens: image,
-    total_tokens: prompt + completion + image,
+    prompt: rec.prompt ?? null,
+    prompt_tokens,
+    completion_tokens,
+    image_tokens,
+    total_tokens: prompt_tokens + completion_tokens + image_tokens,
     cost_usd: rec.cost_usd,
     duration_ms: rec.duration_ms ?? null,
     status: rec.status,
+    media_path: rec.media_path ?? null,
+    media_mime: rec.media_mime ?? null,
     metadata: rec.metadata ? JSON.stringify(rec.metadata) : null,
   });
+  return Number(result.lastInsertRowid);
+}
+
+// ---- Gallery query ----
+
+export interface GenerationRow {
+  id: number;
+  timestamp: string;
+  tool: string;
+  model: string;
+  prompt: string | null;
+  cost_usd: number;
+  status: string;
+  media_path: string | null;
+  media_mime: string | null;
+  duration_ms: number | null;
+}
+
+export function listRecentGenerations(limit = 30): GenerationRow[] {
+  return db
+    .prepare(
+      `SELECT id, timestamp, tool, model, prompt, cost_usd, status,
+              media_path, media_mime, duration_ms
+       FROM usage
+       WHERE media_path IS NOT NULL AND status = 'ok'
+       ORDER BY id DESC
+       LIMIT ?`
+    )
+    .all(limit) as GenerationRow[];
 }
 
 export interface StatsQuery {

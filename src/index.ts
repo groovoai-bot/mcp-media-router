@@ -13,7 +13,8 @@ import {
   IMAGE_MODEL_PRICING,
   VIDEO_MODEL_PRICING,
 } from "./openrouter.js";
-import { queryStats, recordUsage } from "./stats.js";
+import { listRecentGenerations, queryStats, recordUsage } from "./stats.js";
+import { MEDIA_DIR, isSafeMediaFilename, saveMediaFromBase64 } from "./media.js";
 
 // ---------- Config ----------
 const PORT = Number(process.env.PORT ?? 3000);
@@ -61,16 +62,20 @@ function buildMcpServer(): McpServer {
       const startedAt = Date.now();
       try {
         const result = await generateImage({ model: chosen, prompt, size });
+        const saved = saveMediaFromBase64(result.b64, result.mimeType);
         recordUsage({
           tool: "generate_image",
           model: chosen,
+          prompt,
           prompt_tokens: result.prompt_tokens,
           completion_tokens: result.completion_tokens,
           image_tokens: result.image_tokens,
           cost_usd: result.cost_usd,
           duration_ms: Date.now() - startedAt,
           status: "ok",
-          metadata: { size },
+          media_path: saved.filename,
+          media_mime: result.mimeType,
+          metadata: { size, size_bytes: saved.size },
         });
         return {
           content: [
@@ -158,12 +163,16 @@ function buildMcpServer(): McpServer {
           aspect_ratio,
         });
         const sizeMb = (Buffer.byteLength(result.b64, "base64") / (1024 * 1024)).toFixed(2);
+        const saved = saveMediaFromBase64(result.b64, result.mimeType);
         recordUsage({
           tool: "generate_video",
           model: chosen,
+          prompt,
           cost_usd: result.cost_usd,
           duration_ms: Date.now() - startedAt,
           status: "ok",
+          media_path: saved.filename,
+          media_mime: result.mimeType,
           metadata: {
             duration_seconds: result.duration_seconds,
             resolution,
@@ -205,6 +214,67 @@ function buildMcpServer(): McpServer {
           content: [{ type: "text", text: `Video generation failed: ${message}` }],
         };
       }
+    }
+  );
+
+  // ----- list_recent_generations -----
+  server.registerTool(
+    "list_recent_generations",
+    {
+      title: "List recent generations",
+      description:
+        "Return the most recent image and video generations with public URLs " +
+        "so they can be embedded into a gallery widget. Each item includes the " +
+        "prompt, model, cost, timestamp, and a direct URL to the media file.",
+      inputSchema: {
+        limit: z
+          .number()
+          .int()
+          .min(1)
+          .max(100)
+          .optional()
+          .describe("Maximum number of items. Default: 30."),
+      },
+    },
+    async ({ limit }) => {
+      const baseUrl =
+        (process.env.PUBLIC_BASE_URL ?? "").replace(/\/$/, "") ||
+        (process.env.RAILWAY_PUBLIC_DOMAIN
+          ? `https://${process.env.RAILWAY_PUBLIC_DOMAIN}`
+          : "");
+      const rows = listRecentGenerations(limit ?? 30).map((r) => ({
+        id: r.id,
+        timestamp: r.timestamp,
+        tool: r.tool,
+        model: r.model,
+        prompt: r.prompt,
+        cost_usd: r.cost_usd,
+        duration_ms: r.duration_ms,
+        media_url: r.media_path ? `${baseUrl}/media/${r.media_path}` : null,
+        media_mime: r.media_mime,
+      }));
+
+      const totals = queryStats({ group_by: "none" }).totals;
+
+      return {
+        content: [
+          {
+            type: "text",
+            text: JSON.stringify(
+              {
+                generations: rows,
+                summary: {
+                  total_calls: totals.calls,
+                  total_cost_usd: totals.cost_usd,
+                  total_tokens: totals.total_tokens,
+                },
+              },
+              null,
+              2
+            ),
+          },
+        ],
+      };
     }
   );
 
@@ -329,6 +399,24 @@ app.use(express.json({ limit: "2mb" }));
 
 app.get("/healthz", (_req, res) => {
   res.json({ ok: true, service: "mcp-media-router" });
+});
+
+// Public media route — UUID-keyed files saved during generation.
+// Access is by unguessable filename; this matches what Claude.ai already does
+// with its hosted artifact previews. If you ever generate sensitive media,
+// upgrade this to a signed URL scheme.
+app.get("/media/:filename", (req, res) => {
+  const filename = req.params.filename;
+  if (!isSafeMediaFilename(filename)) {
+    res.status(400).type("text/plain").send("Invalid filename");
+    return;
+  }
+  const full = `${MEDIA_DIR}/${filename}`;
+  res.sendFile(full, (err) => {
+    if (err) {
+      res.status(404).type("text/plain").send("Not found");
+    }
+  });
 });
 
 // Friendly landing page so people who paste the bare URL into a browser
