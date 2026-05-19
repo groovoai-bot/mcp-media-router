@@ -5,7 +5,8 @@ import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/
 import { isInitializeRequest } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 
-import { authMiddleware, mountOAuthMetadata } from "./auth.js";
+import { authMiddleware } from "./auth.js";
+import { mountOAuth } from "./oauth.js";
 import {
   generateImage,
   generateVideo,
@@ -285,7 +286,7 @@ app.get("/healthz", (_req, res) => {
   res.json({ ok: true, service: "mcp-media-router" });
 });
 
-mountOAuthMetadata(app);
+mountOAuth(app);
 
 const transports: Record<string, StreamableHTTPServerTransport> = {};
 
