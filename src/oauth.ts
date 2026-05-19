@@ -96,14 +96,35 @@ export function mountOAuth(app: Express): void {
   app.get("/.well-known/oauth-authorization-server", authorizationServer);
   app.get("/.well-known/openid-configuration", authorizationServer);
 
-  // ---- Dynamic Client Registration (minimal — we accept anyone) ----
-  app.post("/register", express.json(), (_req, res) => {
+  // ---- Dynamic Client Registration (RFC 7591) ----
+  // We're a public registration endpoint: anyone may register, and we issue
+  // a fresh client_id. The response MUST echo the client's submitted metadata
+  // back per RFC 7591 §3.2.1 — otherwise some clients (Claude.ai) treat the
+  // registration as failed and bail out of the OAuth flow.
+  app.post("/register", express.json(), (req, res) => {
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const clientId = `mcp-${randomBytes(8).toString("hex")}`;
+    const issuedAt = Math.floor(Date.now() / 1000);
+
+    console.log(`[register] payload=${JSON.stringify(body).slice(0, 300)}`);
+
     res.json({
-      client_id: `mcp-${randomBytes(8).toString("hex")}`,
-      client_id_issued_at: Math.floor(Date.now() / 1000),
-      grant_types: ["authorization_code"],
-      response_types: ["code"],
-      token_endpoint_auth_method: "none",
+      // Required identity
+      client_id: clientId,
+      client_id_issued_at: issuedAt,
+      // Public client — no secret. RFC 7591 says omit client_secret, but
+      // some implementations want client_secret_expires_at: 0 to confirm.
+      client_secret_expires_at: 0,
+      // Echo client-supplied metadata, with safe fallbacks
+      redirect_uris: body.redirect_uris ?? [],
+      client_name: body.client_name ?? "MCP Client",
+      grant_types: body.grant_types ?? ["authorization_code", "refresh_token"],
+      response_types: body.response_types ?? ["code"],
+      token_endpoint_auth_method: body.token_endpoint_auth_method ?? "none",
+      scope: body.scope ?? "mcp",
+      // Software metadata (optional but harmless)
+      software_id: body.software_id,
+      software_version: body.software_version,
     });
   });
 
