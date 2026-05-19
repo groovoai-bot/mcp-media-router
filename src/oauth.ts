@@ -60,17 +60,25 @@ export function mountOAuth(app: Express): void {
   const form = express.urlencoded({ extended: true });
 
   // ---- Discovery ----
-  app.get("/.well-known/oauth-protected-resource", (req, res) => {
+  // RFC 9728 says clients SHOULD use the `resource_metadata` parameter from
+  // WWW-Authenticate, but some clients construct the path by convention
+  // (resource + /.well-known/oauth-protected-resource). We serve it at both
+  // root AND under /mcp/ to satisfy either approach.
+  const protectedResource = (req: Request, res: Response) => {
     const base = publicBaseUrl(req);
     res.json({
       resource: `${base}/mcp`,
       authorization_servers: [base],
       bearer_methods_supported: ["header"],
       resource_documentation: `${base}/`,
+      scopes_supported: ["mcp"],
     });
-  });
+  };
+  app.get("/.well-known/oauth-protected-resource", protectedResource);
+  app.get("/mcp/.well-known/oauth-protected-resource", protectedResource);
+  app.get("/.well-known/oauth-protected-resource/mcp", protectedResource);
 
-  app.get("/.well-known/oauth-authorization-server", (req, res) => {
+  const authorizationServer = (req: Request, res: Response) => {
     const base = publicBaseUrl(req);
     res.json({
       issuer: base,
@@ -78,12 +86,15 @@ export function mountOAuth(app: Express): void {
       token_endpoint: `${base}/token`,
       registration_endpoint: `${base}/register`,
       response_types_supported: ["code"],
-      grant_types_supported: ["authorization_code"],
+      grant_types_supported: ["authorization_code", "refresh_token"],
       code_challenge_methods_supported: ["S256"],
-      token_endpoint_auth_methods_supported: ["none"],
+      token_endpoint_auth_methods_supported: ["none", "client_secret_post", "client_secret_basic"],
       scopes_supported: ["mcp"],
+      service_documentation: `${base}/`,
     });
-  });
+  };
+  app.get("/.well-known/oauth-authorization-server", authorizationServer);
+  app.get("/.well-known/openid-configuration", authorizationServer);
 
   // ---- Dynamic Client Registration (minimal — we accept anyone) ----
   app.post("/register", express.json(), (_req, res) => {

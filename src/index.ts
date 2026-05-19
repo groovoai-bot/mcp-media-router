@@ -305,6 +305,26 @@ app.use((req, res, next) => {
   next();
 });
 
+// Request logger for endpoints involved in MCP / OAuth handshake.
+// Helps debug what Claude.ai's connector is actually probing.
+app.use((req, _res, next) => {
+  const interesting =
+    req.path === "/mcp" ||
+    req.path === "/register" ||
+    req.path === "/authorize" ||
+    req.path === "/token" ||
+    req.path.startsWith("/.well-known") ||
+    req.path.startsWith("/mcp/.well-known");
+  if (interesting) {
+    console.log(
+      `[req] ${req.method} ${req.path} ` +
+        `origin=${req.header("origin") ?? "-"} ` +
+        `ua=${(req.header("user-agent") ?? "-").slice(0, 60)}`
+    );
+  }
+  next();
+});
+
 app.use(express.json({ limit: "2mb" }));
 
 app.get("/healthz", (_req, res) => {
