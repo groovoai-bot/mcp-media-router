@@ -247,12 +247,12 @@ function buildMcpServer(): McpServer {
 
       // Cowork artifacts can't fetch external URLs (their sandbox blocks all
       // network except whitelisted CDNs). So we inline media as base64 so the
-      // artifact can render via data: URLs. Per-file size cap: 8 MB for images
-      // (Imagen / GPT-Image-1 returns <2 MB normally), 25 MB for videos.
-      // Anything bigger we skip the inline payload but keep the URL for the
-      // direct-browser case.
-      const MAX_INLINE_IMAGE_BYTES = 8 * 1024 * 1024;
-      const MAX_INLINE_VIDEO_BYTES = 25 * 1024 * 1024;
+      // artifact can render via data: URLs. Generous caps so even 2K/4K outputs
+      // from Nano Banana Pro / GPT-5.4 Image 2 pass through. Base64 inflates
+      // the byte count by ~33%, so a 50 MB image becomes a ~67 MB JSON string —
+      // heavy but well within JSON-RPC transport limits.
+      const MAX_INLINE_IMAGE_BYTES = 50 * 1024 * 1024;
+      const MAX_INLINE_VIDEO_BYTES = 50 * 1024 * 1024;
 
       const rows = listRecentGenerations(limit ?? 20).map((r) => {
         let media_b64: string | null = null;
