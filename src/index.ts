@@ -280,10 +280,49 @@ function buildMcpServer(): McpServer {
 
 // ---------- HTTP layer ----------
 const app = express();
+
+// CORS — required so browser-based MCP clients (Claude.ai connector UI)
+// can talk to us cross-origin. Permissive on purpose; the actual security
+// gate is the OAuth/Bearer auth on /mcp itself.
+app.use((req, res, next) => {
+  res.set("Access-Control-Allow-Origin", req.header("origin") ?? "*");
+  res.set("Access-Control-Allow-Credentials", "true");
+  res.set("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS");
+  res.set(
+    "Access-Control-Allow-Headers",
+    "Authorization, Content-Type, Mcp-Session-Id, MCP-Protocol-Version, Last-Event-Id"
+  );
+  // Browser-side fetch() can't read these headers unless we expose them
+  res.set(
+    "Access-Control-Expose-Headers",
+    "WWW-Authenticate, Mcp-Session-Id"
+  );
+  res.set("Access-Control-Max-Age", "86400");
+  if (req.method === "OPTIONS") {
+    res.status(204).end();
+    return;
+  }
+  next();
+});
+
 app.use(express.json({ limit: "2mb" }));
 
 app.get("/healthz", (_req, res) => {
   res.json({ ok: true, service: "mcp-media-router" });
+});
+
+// Friendly landing page so people who paste the bare URL into a browser
+// understand what this server is and where the MCP endpoint lives.
+app.get("/", (_req, res) => {
+  res.type("text/html").send(`<!DOCTYPE html>
+<html><head><title>mcp-media-router</title>
+<style>body{font-family:system-ui;background:#0d1117;color:#e6edf3;max-width:560px;margin:60px auto;padding:24px;line-height:1.5}
+code{background:#161b22;padding:2px 6px;border-radius:4px;font-size:13px}</style></head>
+<body><h1>mcp-media-router</h1>
+<p>This is an MCP server. The endpoint for clients is:</p>
+<p><code>${process.env.RAILWAY_PUBLIC_DOMAIN ? `https://${process.env.RAILWAY_PUBLIC_DOMAIN}/mcp` : "/mcp"}</code></p>
+<p>Add it as a Custom Connector in Claude.ai / Cowork.</p>
+</body></html>`);
 });
 
 mountOAuth(app);
